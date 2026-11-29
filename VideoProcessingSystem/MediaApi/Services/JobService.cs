@@ -4,7 +4,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MediaApi.Services;
 
-public sealed class JobService(AppDbContext database)
+public sealed class JobService(
+    AppDbContext database,
+    JobStatusNotifier statusNotifier)
 {
     public const string SimulatedTranscodeTask = "SimulatedTranscode";
 
@@ -36,6 +38,13 @@ public sealed class JobService(AppDbContext database)
 
         database.Jobs.Add(job);
         await database.SaveChangesAsync(cancellationToken);
+        await statusNotifier.NotifyAsync(new JobStatusNotification(
+            job.Id,
+            job.VideoId,
+            job.Status,
+            job.Progress,
+            "Job đã được tạo và đang chờ xử lý.",
+            DateTime.UtcNow));
         return job;
     }
 
@@ -64,5 +73,12 @@ public sealed class JobService(AppDbContext database)
         job.CompletedAtUtc = DateTime.UtcNow;
         job.ErrorMessage = errorMessage;
         await database.SaveChangesAsync(cancellationToken);
+        await statusNotifier.NotifyAsync(new JobStatusNotification(
+            job.Id,
+            job.VideoId,
+            job.Status,
+            job.Progress,
+            errorMessage,
+            DateTime.UtcNow));
     }
 }

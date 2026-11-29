@@ -6,6 +6,67 @@ const refreshButton = document.querySelector("#refresh-button");
 
 let refreshTimer = null;
 let isLoadingVideos = false;
+const watchedJobIds = new Set();
+
+let signalRConnection = null;
+
+if (window.signalR) {
+    signalRConnection = new signalR.HubConnectionBuilder()
+        .withUrl("/hubs/video-processing")
+        .withAutomaticReconnect()
+        .build();
+
+    signalRConnection.on("JobStatusChanged", async (notification) => {
+        const status = String(notification.status ?? "");
+        const progress = Number(notification.progress) || 0;
+        showMessage(
+            `Job ${notification.jobId}: ${status} (${progress}%). ${notification.message ?? ""}`.trim(),
+            status === "Failed" ? "error" : status === "Completed" ? "success" : ""
+        );
+        await loadVideos();
+    });
+
+    signalRConnection.onreconnecting(() => {
+        showMessage("SignalR đang kết nối lại…", "");
+    });
+
+    signalRConnection.onreconnected(() => {
+        showMessage("Đã kết nối lại SignalR.", "success");
+        watchedJobIds.forEach((jobId) => watchJob(jobId));
+    });
+
+    signalRConnection.onclose(() => {
+        showMessage("Mất kết nối SignalR. Giao diện sẽ dùng chế độ làm mới dự phòng.", "error");
+    });
+
+    signalRConnection.start()
+        .then(() => showMessage("Đã kết nối thông báo thời gian thực.", "success"))
+        .catch((error) => {
+            showMessage(`Không kết nối được SignalR: ${error.message}`, "error");
+        });
+} else {
+    showMessage("Không tải được thư viện SignalR; dùng chế độ làm mới dự phòng.", "error");
+}
+
+async function watchJob(jobId) {
+    const id = String(jobId);
+    watchedJobIds.add(id);
+    if (signalRConnection?.state === signalR.HubConnectionState.Connected) {
+        try {
+            await signalRConnection.invoke("WatchJob", id);
+        } catch (error) {
+            showMessage(`Không theo dõi được job ${id}: ${error.message}`, "error");
+        }
+    }
+}
+
+async function stopWatchingJob(jobId) {
+    const id = String(jobId);
+    watchedJobIds.delete(id);
+    if (signalRConnection?.state === signalR.HubConnectionState.Connected) {
+        await signalRConnection.invoke("StopWatchingJob", id).catch(() => {});
+    }
+}
 
 function showMessage(message, type = "") {
     messageElement.textContent = message;
@@ -151,8 +212,20 @@ function updatePolling(videos) {
         (video.jobs ?? []).some((job) => job.status === "Pending" || job.status === "Processing")
     );
 
+    const terminalJobIds = new Set();
+    videos.forEach((video) => {
+        (video.jobs ?? []).forEach((job) => {
+            if (job.status === "Pending" || job.status === "Processing") {
+                watchJob(job.id);
+            } else {
+                terminalJobIds.add(String(job.id));
+            }
+        });
+    });
+    terminalJobIds.forEach(stopWatchingJob);
+
     if (hasActiveJobs && refreshTimer === null) {
-        refreshTimer = window.setInterval(loadVideos, 2000);
+        refreshTimer = window.setInterval(loadVideos, 5000);
     } else if (!hasActiveJobs && refreshTimer !== null) {
         window.clearInterval(refreshTimer);
         refreshTimer = null;
@@ -202,6 +275,7 @@ async function createJob(videoId, button) {
         });
         const job = await readResponse(response);
         showMessage(`Đã tạo job ${job.id}. Trạng thái: ${job.status}.`, "success");
+        await watchJob(job.id);
         await loadVideos();
     } catch (error) {
         showMessage(`Không tạo được job: ${error.message}`, "error");

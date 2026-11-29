@@ -9,10 +9,12 @@ public sealed class VideoProcessingService
     private readonly string _connectionString;
     private readonly string _outputDirectory;
     private readonly ILogger<VideoProcessingService> _logger;
+    private readonly JobStatusNotifier _statusNotifier;
 
     public VideoProcessingService(
         IConfiguration configuration,
         IHostEnvironment environment,
+        JobStatusNotifier statusNotifier,
         ILogger<VideoProcessingService> logger)
     {
         var storageRoot = Path.GetFullPath(
@@ -34,6 +36,7 @@ public sealed class VideoProcessingService
         }.ToString();
         _outputDirectory = Path.Combine(storageRoot, "outputs");
         _logger = logger;
+        _statusNotifier = statusNotifier;
 
         Directory.CreateDirectory(_outputDirectory);
     }
@@ -85,11 +88,11 @@ public sealed class VideoProcessingService
             return;
         }
 
-        await UpdateProgressAsync(message.JobId, 10, cancellationToken);
+        await UpdateProgressAsync(message.JobId, message.VideoId, 10, cancellationToken);
         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-        await UpdateProgressAsync(message.JobId, 35, cancellationToken);
+        await UpdateProgressAsync(message.JobId, message.VideoId, 35, cancellationToken);
         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-        await UpdateProgressAsync(message.JobId, 70, cancellationToken);
+        await UpdateProgressAsync(message.JobId, message.VideoId, 70, cancellationToken);
 
         var outputPath = Path.Combine(_outputDirectory, $"{message.JobId:N}.json");
         var metadata = new
@@ -111,6 +114,7 @@ public sealed class VideoProcessingService
         await File.WriteAllTextAsync(outputPath, metadataJson, cancellationToken);
         await SaveResultAsync(
             message.JobId,
+            message.VideoId,
             outputPath,
             metadataJson,
             cancellationToken);
@@ -123,6 +127,7 @@ public sealed class VideoProcessingService
         string errorMessage,
         CancellationToken cancellationToken)
     {
+        Guid videoId = await LoadVideoIdAsync(jobId, cancellationToken) ?? Guid.Empty;
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
@@ -136,6 +141,15 @@ public sealed class VideoProcessingService
         command.Parameters.AddWithValue("$completedAt", DateTime.UtcNow);
         command.Parameters.AddWithValue("$errorMessage", errorMessage);
         await command.ExecuteNonQueryAsync(cancellationToken);
+        await _statusNotifier.NotifyAsync(
+            new JobStatusNotification(
+                jobId,
+                videoId,
+                "Failed",
+                0,
+                errorMessage,
+                DateTime.UtcNow),
+            cancellationToken);
     }
 
     private async Task<JobContext?> LoadJobAsync(Guid jobId, CancellationToken cancellationToken)
@@ -167,6 +181,7 @@ public sealed class VideoProcessingService
 
     private async Task UpdateProgressAsync(
         Guid jobId,
+        Guid videoId,
         int progress,
         CancellationToken cancellationToken)
     {
@@ -181,10 +196,20 @@ public sealed class VideoProcessingService
         command.Parameters.AddWithValue("$progress", progress);
         await command.ExecuteNonQueryAsync(cancellationToken);
         _logger.LogInformation("Job {JobId} progress: {Progress}%", jobId, progress);
+        await _statusNotifier.NotifyAsync(
+            new JobStatusNotification(
+                jobId,
+                videoId,
+                "Processing",
+                progress,
+                $"Đang xử lý video ({progress}%).",
+                DateTime.UtcNow),
+            cancellationToken);
     }
 
     private async Task SaveResultAsync(
         Guid jobId,
+        Guid videoId,
         string outputPath,
         string metadataJson,
         CancellationToken cancellationToken)
@@ -228,6 +253,30 @@ public sealed class VideoProcessingService
         }
 
         transaction.Commit();
+        await _statusNotifier.NotifyAsync(
+            new JobStatusNotification(
+                jobId,
+                videoId,
+                "Completed",
+                100,
+                "Xử lý video đã hoàn tất.",
+                DateTime.UtcNow),
+            cancellationToken);
+    }
+
+    private async Task<Guid?> LoadVideoIdAsync(
+        Guid jobId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT VideoId FROM Jobs WHERE Id = $jobId;";
+        command.Parameters.AddWithValue("$jobId", jobId);
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is null || result is DBNull
+            ? null
+            : Guid.Parse(result.ToString()!);
     }
 
     private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)

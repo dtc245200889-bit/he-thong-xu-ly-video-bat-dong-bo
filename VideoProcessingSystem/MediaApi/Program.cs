@@ -2,6 +2,7 @@ using MediaApi.Data;
 using MediaApi.Messaging;
 using MediaApi.Models;
 using MediaApi.Services;
+using MediaApi.Hubs;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http.Features;
@@ -39,6 +40,8 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddScoped<VideoService>();
 builder.Services.AddScoped<JobService>();
 builder.Services.AddSingleton<RabbitMqPublisher>();
+builder.Services.AddSingleton<JobStatusNotifier>();
+builder.Services.AddSignalR();
 builder.Services
     .AddControllers()
     .ConfigureApiBehaviorOptions(options =>
@@ -98,5 +101,6 @@ app.UseStatusCodePages(async statusContext =>
     await response.WriteAsJsonAsync(error);
 });
 app.MapControllers();
+app.MapHub<VideoProcessingHub>("/hubs/video-processing");
 
 app.Run();

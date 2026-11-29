@@ -1,12 +1,13 @@
 # Hệ thống xử lý video bất đồng bộ
 
-Ứng dụng minh họa giao tiếp bất đồng bộ bằng ASP.NET Core Web API, .NET Worker Service, RabbitMQ, SQLite và lưu file trên máy.
+Ứng dụng minh họa giao tiếp bất đồng bộ bằng ASP.NET Core Web API, .NET Worker Service, RabbitMQ, SQLite, SignalR và lưu file trên máy.
 
 ## Thành phần
 
 - `MediaApi`: phục vụ API, nhận upload, lưu video, tạo job và gửi message đến RabbitMQ.
 - `MediaWorker`: nhận message, cập nhật tiến trình trong SQLite và ghi file kết quả.
 - `frontend`: giao diện HTML/CSS/JavaScript được Media API phục vụ tại cùng địa chỉ.
+- SignalR hub: đẩy trạng thái job theo thời gian thực đến frontend.
 - `storage/uploads`: file video đã upload.
 - `storage/outputs`: file JSON mô tả kết quả xử lý.
 - `storage/media.db`: SQLite database, được Media API tạo khi khởi động lần đầu.
@@ -59,6 +60,12 @@ Giữ cả API và Worker đang chạy trong khi sử dụng ứng dụng.
 3. Tạo job với loại tác vụ `SimulatedTranscode`.
 4. Giao diện hiển thị tiến trình và tự làm mới trạng thái đến khi job hoàn tất.
 5. Chọn làm mới danh sách để xem video và kết quả đã lưu.
+
+Giao diện kết nối SignalR tại `/hubs/video-processing`. Sau khi tạo job, frontend tự gọi
+`WatchJob` để nhận sự kiện `JobStatusChanged` của đúng Job ID; các trạng thái `Pending`,
+`Processing`, `Completed` và `Failed` được cập nhật trên giao diện ngay khi Worker hoặc API
+phát thông báo. Kết nối SignalR có cơ chế tự kết nối lại và polling 5 giây được giữ làm
+cơ chế dự phòng.
 
 ## Thử bằng ApiClient
 
@@ -122,6 +129,8 @@ Job được tạo bất đồng bộ, vì vậy phản hồi tạo job là `202
 | `GET` | `/videos/{id}` | Lấy thông tin một video, bao gồm job và kết quả. |
 | `POST` | `/videos/{id}/jobs` | Tạo job; JSON body: `{"taskType":"SimulatedTranscode"}`; trả `202 Accepted`. |
 | `GET` | `/jobs/{id}` | Tra cứu trạng thái, tiến trình và kết quả job. |
+| `GET` | `/hubs/video-processing` | SignalR Hub; frontend dùng để theo dõi job bằng các hàm `WatchJob` và `StopWatchingJob`. |
+| `POST` | `/internal/jobs/{id}/status` | Endpoint nội bộ cho Media Worker gửi trạng thái để MediaApi phát sự kiện SignalR. |
 
 Các lỗi đầu vào phổ biến trả `400 Bad Request`; video/job không tồn tại trả `404 Not Found`; API không gửi được message đến RabbitMQ trả `503 Service Unavailable`.
 

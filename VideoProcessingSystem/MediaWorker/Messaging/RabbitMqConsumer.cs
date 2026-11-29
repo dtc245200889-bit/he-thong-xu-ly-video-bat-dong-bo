@@ -124,6 +124,10 @@ public sealed class RabbitMqConsumer(
         {
             channel.BasicNack(eventArgs.DeliveryTag, multiple: false, requeue: true);
         }
+        catch (Exception ex)
+        {
+            await FailAndAcknowledgeAsync(channel, message.JobId, ex.Message, eventArgs.DeliveryTag);
+        }
     }
 
     private async Task FailAndAcknowledgeAsync(
