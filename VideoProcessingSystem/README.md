@@ -75,7 +75,10 @@ Sau khi khởi động Media API và Media Worker, chạy từ thư mục `Video
 dotnet run --project .\ApiClient\ApiClient.csproj
 ```
 
-ApiClient mặc định gọi `http://localhost:5000`; có thể truyền URL API và ID video tùy chọn:
+ApiClient mặc định gọi `http://localhost:5000`. Client chạy các truy vấn GraphQL đọc
+danh sách video, chi tiết video/job và kiểm tra lỗi GraphQL, sau đó tiếp tục các ví dụ
+REST hiện có. Các chuỗi query nằm trong `ApiClient/Program.cs` để có thể sửa danh sách
+trường khi thử tính linh hoạt của GraphQL. Có thể truyền URL API và ID video tùy chọn:
 
 ```powershell
 dotnet run --project .\ApiClient\ApiClient.csproj -- http://localhost:5000 <video-id>
@@ -131,6 +134,49 @@ Job được tạo bất đồng bộ, vì vậy phản hồi tạo job là `202
 | `GET` | `/jobs/{id}` | Tra cứu trạng thái, tiến trình và kết quả job. |
 | `GET` | `/hubs/video-processing` | SignalR Hub; frontend dùng để theo dõi job bằng các hàm `WatchJob` và `StopWatchingJob`. |
 | `POST` | `/internal/jobs/{id}/status` | Endpoint nội bộ cho Media Worker gửi trạng thái để MediaApi phát sự kiện SignalR. |
+| `POST` | `/graphql` | GraphQL chỉ đọc: `videos`, `video(id)`, `jobs`, `job(id)`. |
+
+### Thử GraphQL
+
+GraphQL dùng chung SQLite và các service của MediaApi. Upload và tạo job tiếp tục dùng
+REST; RabbitMQ, Media Worker và SignalR không thay đổi.
+
+Lấy danh sách video với các trường cơ bản:
+
+```graphql
+query {
+  videos {
+    id
+    fileName
+    createdAtUtc
+  }
+}
+```
+
+Lấy video cùng job và kết quả liên quan:
+
+```graphql
+query VideoDetails($id: UUID!) {
+  video(id: $id) {
+    id
+    fileName
+    createdAtUtc
+    jobs {
+      id
+      status
+      progress
+      result {
+        metadataJson
+      }
+    }
+  }
+}
+```
+
+Truy vấn toàn bộ job bằng `jobs { id videoId taskType status progress createdAtUtc }`;
+truy vấn một job bằng `job(id: $id) { id status progress errorMessage }`. ID video/job
+không tồn tại trả về `null` ở trường tương ứng. Phản hồi có thể chứa `errors` ngay cả
+khi HTTP status là thành công; client cần kiểm tra cả hai.
 
 Các lỗi đầu vào phổ biến trả `400 Bad Request`; video/job không tồn tại trả `404 Not Found`; API không gửi được message đến RabbitMQ trả `503 Service Unavailable`.
 

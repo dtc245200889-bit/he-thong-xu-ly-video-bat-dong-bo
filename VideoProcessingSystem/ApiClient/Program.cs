@@ -40,6 +40,8 @@ catch (TaskCanceledException exception)
 async Task RunAsync()
 {
     Console.WriteLine($"API: {baseAddress}");
+    await RunGraphQlAsync();
+
     Console.WriteLine("\nBước 1: GET /videos");
 
     using var videosResponse = await client.GetAsync("/videos");
@@ -143,6 +145,139 @@ async Task RunAsync()
     }
 }
 
+async Task RunGraphQlAsync()
+{
+    const string videoListQuery = """
+        query VideoList {
+          videos {
+            id
+            fileName
+            createdAtUtc
+          }
+        }
+        """;
+    const string videoDetailsQuery = """
+        query VideoDetails($id: UUID!) {
+          video(id: $id) {
+            id
+            fileName
+            createdAtUtc
+            jobs {
+              id
+              taskType
+              status
+              progress
+              createdAtUtc
+              completedAtUtc
+              errorMessage
+              result {
+                id
+                metadataJson
+                createdAtUtc
+              }
+            }
+          }
+        }
+        """;
+    const string jobsQuery = """
+        query Jobs {
+          jobs {
+            id
+            videoId
+            taskType
+            status
+            progress
+            createdAtUtc
+            completedAtUtc
+            errorMessage
+          }
+        }
+        """;
+
+    Console.WriteLine("\nGraphQL 1: danh sách video cơ bản");
+    using var videoList = await SendGraphQlQueryAsync(videoListQuery, variables: null);
+
+    Guid? videoId = requestedVideoId;
+    if (videoId is null
+        && videoList?.RootElement.TryGetProperty("data", out var data) == true
+        && data.TryGetProperty("videos", out var videos)
+        && videos.ValueKind == JsonValueKind.Array
+        && videos.GetArrayLength() > 0
+        && videos[0].TryGetProperty("id", out var idElement)
+        && Guid.TryParse(idElement.GetString(), out var parsedId))
+    {
+        videoId = parsedId;
+    }
+
+    Console.WriteLine("\nGraphQL 2: chi tiết video và các job liên quan");
+    using var videoDetails = await SendGraphQlQueryAsync(
+        videoDetailsQuery,
+        new { id = (videoId ?? Guid.NewGuid()).ToString() });
+    if (videoId is null)
+    {
+        Console.WriteLine("Không có video để truy vấn; chi tiết được thử bằng ID không tồn tại.");
+    }
+
+    Console.WriteLine("\nGraphQL 3: danh sách job");
+    using var jobs = await SendGraphQlQueryAsync(jobsQuery, variables: null);
+
+    Console.WriteLine("\nGraphQL 4: kiểm tra ID video không tồn tại (video dự kiến null)");
+    using var missingVideo = await SendGraphQlQueryAsync(
+        videoDetailsQuery,
+        new { id = Guid.NewGuid().ToString() });
+
+    Console.WriteLine("\nGraphQL 5: kiểm tra tên trường không hợp lệ (mong đợi lỗi GraphQL)");
+    using var invalidField = await SendGraphQlQueryAsync(
+        "query InvalidField { videos { id unknownField } }",
+        variables: null,
+        expectGraphQlErrors: true);
+}
+
+async Task<JsonDocument?> SendGraphQlQueryAsync(
+    string query,
+    object? variables,
+    bool expectGraphQlErrors = false)
+{
+    using var response = await client.PostAsJsonAsync(
+        "/graphql",
+        new GraphQlRequest(query, variables),
+        jsonOptions);
+    var body = await response.Content.ReadAsStringAsync();
+
+    if (!response.IsSuccessStatusCode)
+    {
+        Console.WriteLine(
+            $"GraphQL HTTP {(int)response.StatusCode} {response.StatusCode}: {body}");
+    }
+
+    if (string.IsNullOrWhiteSpace(body))
+    {
+        Console.WriteLine("GraphQL không trả về nội dung JSON.");
+        return null;
+    }
+
+    var document = JsonDocument.Parse(body);
+    Console.WriteLine(JsonSerializer.Serialize(
+        document.RootElement,
+        new JsonSerializerOptions { WriteIndented = true }));
+
+    var hasGraphQlErrors =
+        document.RootElement.TryGetProperty("errors", out var errors)
+        && errors.ValueKind == JsonValueKind.Array
+        && errors.GetArrayLength() > 0;
+
+    if (hasGraphQlErrors)
+    {
+        Console.WriteLine("Phản hồi chứa lỗi GraphQL.");
+    }
+    else if (expectGraphQlErrors)
+    {
+        Console.WriteLine("Không nhận được lỗi GraphQL như mong đợi.");
+    }
+
+    return document;
+}
+
 async Task PrintExpectedErrorAsync(HttpResponseMessage response, HttpStatusCode expectedStatus)
 {
     if (response.StatusCode != expectedStatus)
@@ -208,3 +343,5 @@ sealed record JobDto(
     string? ErrorMessage);
 
 sealed record ApiError(string Code, string Message);
+
+sealed record GraphQlRequest(string Query, object? Variables);

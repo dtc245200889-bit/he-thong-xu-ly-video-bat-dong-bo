@@ -1,6 +1,7 @@
 using MediaApi.Data;
 using MediaApi.Models;
 using Microsoft.EntityFrameworkCore;
+using Path = System.IO.Path;
 
 namespace MediaApi.Services;
 

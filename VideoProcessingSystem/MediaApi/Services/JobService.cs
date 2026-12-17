@@ -55,6 +55,14 @@ public sealed class JobService(
             .FirstOrDefaultAsync(job => job.Id == id, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Job>> GetAllAsync(CancellationToken cancellationToken)
+    {
+        return await database.Jobs
+            .Include(job => job.Result)
+            .OrderByDescending(job => job.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task MarkFailedAsync(
         Guid id,
         string errorMessage,

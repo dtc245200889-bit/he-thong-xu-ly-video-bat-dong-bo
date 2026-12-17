@@ -3,11 +3,13 @@ using MediaApi.Messaging;
 using MediaApi.Models;
 using MediaApi.Services;
 using MediaApi.Hubs;
+using MediaApi.GraphQL;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.FileProviders;
+using Path = System.IO.Path;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.ConfigureKestrel(options =>
@@ -64,6 +66,9 @@ builder.Services
             return new BadRequestObjectResult(new ApiError("INVALID_REQUEST", message));
         };
     });
+builder.Services
+    .AddGraphQLServer()
+    .AddQueryType<MediaQuery>();
 
 var app = builder.Build();
 var frontendFileProvider = new PhysicalFileProvider(frontendRoot);
@@ -101,6 +106,7 @@ app.UseStatusCodePages(async statusContext =>
     await response.WriteAsJsonAsync(error);
 });
 app.MapControllers();
+app.MapGraphQL();
 app.MapHub<VideoProcessingHub>("/hubs/video-processing");
 
 app.Run();
