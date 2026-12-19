@@ -1,12 +1,14 @@
 using MediaApi.Data;
 using MediaApi.Models;
 using Microsoft.EntityFrameworkCore;
+using Path = System.IO.Path;
 
 namespace MediaApi.Services;
 
 public sealed class JobService(
     AppDbContext database,
-    JobStatusNotifier statusNotifier)
+    JobStatusNotifier statusNotifier,
+    VideoPreflightClient videoPreflightClient)
 {
     public const string SimulatedTranscodeTask = "SimulatedTranscode";
 
@@ -20,12 +22,22 @@ public sealed class JobService(
         Guid videoId,
         CancellationToken cancellationToken)
     {
-        var videoExists = await database.Videos
-            .AnyAsync(video => video.Id == videoId, cancellationToken);
+        var video = await database.Videos
+            .FirstOrDefaultAsync(item => item.Id == videoId, cancellationToken);
 
-        if (!videoExists)
+        if (video is null)
         {
             return null;
+        }
+
+        var inspection = await videoPreflightClient.InspectAsync(
+            video.Id,
+            Path.GetExtension(video.StoragePath),
+            cancellationToken);
+
+        if (!inspection.CanBeProcessed)
+        {
+            throw new VideoPreflightRejectedException(inspection.Message);
         }
 
         var job = new Job

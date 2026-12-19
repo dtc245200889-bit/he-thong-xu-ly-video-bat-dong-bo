@@ -1,10 +1,11 @@
 # Hệ thống xử lý video bất đồng bộ
 
-Ứng dụng minh họa giao tiếp bất đồng bộ bằng ASP.NET Core Web API, .NET Worker Service, RabbitMQ, SQLite, SignalR và lưu file trên máy.
+Ứng dụng minh họa giao tiếp đồng bộ bằng gRPC và bất đồng bộ bằng ASP.NET Core Web API, .NET Worker Service, RabbitMQ, SQLite, SignalR và lưu file trên máy.
 
 ## Thành phần
 
 - `MediaApi`: phục vụ API, nhận upload, lưu video, tạo job và gửi message đến RabbitMQ.
+- `VideoProcessing.GrpcService`: kiểm tra đồng bộ file nguồn còn tồn tại, đọc được, có phần mở rộng được hỗ trợ và không vượt quá 100 MB trước khi API tạo job.
 - `MediaWorker`: nhận message, cập nhật tiến trình trong SQLite và ghi file kết quả.
 - `frontend`: giao diện HTML/CSS/JavaScript được Media API phục vụ tại cùng địa chỉ.
 - SignalR hub: đẩy trạng thái job theo thời gian thực đến frontend.
@@ -18,6 +19,31 @@
 - Docker Desktop đang chạy.
 - PowerShell trong VS Code.
 - Một file video để thử upload. API nhận `.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, tối đa 100 MB.
+
+## Giao tiếp giữa các thành phần
+
+```text
+Client --REST/GraphQL--> MediaApi --gRPC unary--> VideoProcessing.GrpcService
+                              |
+                              +--RabbitMQ--> MediaWorker
+                                                  |
+                                                  +--HTTP callback--> MediaApi --SignalR--> Frontend
+```
+
+- REST tiếp tục phục vụ upload, tạo job và truy vấn dữ liệu; GraphQL tiếp tục phục vụ truy vấn đọc.
+- gRPC dùng cho bước preflight đồng bộ trước khi ghi job. `VideoProcessing.GrpcService` không giải mã hay chuyển mã video; nó xác nhận file nguồn được lưu có thể truy cập và phù hợp với giới hạn hiện tại.
+- Hợp đồng nằm tại `VideoProcessing.GrpcService/Protos/video_preflight.proto`. API sinh gRPC Client từ hợp đồng này; project gRPC sinh gRPC Server.
+- RabbitMQ tiếp tục vận chuyển job bất đồng bộ đến Worker. gRPC không thay thế queue và không mang tác vụ xử lý video nền.
+- Worker tiếp tục gửi trạng thái về API qua endpoint HTTP nội bộ; API tiếp tục phát SignalR. GraphQL, REST và SignalR không bị thay thế.
+- Các package gRPC được dùng: `Grpc.AspNetCore` 2.85.0, `Grpc.Net.Client` 2.85.0, `Grpc.Tools` 2.86.0 và `Google.Protobuf` 3.37.1.
+
+| Cơ chế | Vai trò |
+|---|---|
+| REST | Upload video, tạo job và truy vấn tài nguyên qua HTTP. |
+| GraphQL | Truy vấn đọc video/job cho Client. |
+| gRPC | Preflight đồng bộ giữa MediaApi và dịch vụ nội bộ. |
+| RabbitMQ | Gửi job bất đồng bộ từ MediaApi đến MediaWorker. |
+| SignalR | Đẩy trạng thái job theo thời gian thực đến frontend. |
 
 ## Chạy hệ thống
 
@@ -33,9 +59,19 @@ docker compose ps
 Chờ RabbitMQ có trạng thái `healthy`. RabbitMQ Management UI: <http://localhost:15672>  
 Tài khoản demo: `video_demo` / `video_demo_password`.
 
-### 2. Khởi động Media API
+### 2. Khởi động gRPC Server
 
 Mở terminal PowerShell thứ hai tại `VideoProcessingSystem`:
+
+```powershell
+dotnet run --project .\VideoProcessing.GrpcService\VideoProcessing.GrpcService.csproj --no-launch-profile
+```
+
+Server dùng HTTP/2 không mã hóa trên `http://localhost:5001` trong môi trường phát triển. `Storage:RootPath` phải trỏ tới cùng thư mục storage mà MediaApi sử dụng.
+
+### 3. Khởi động Media API
+
+Mở terminal PowerShell thứ ba tại `VideoProcessingSystem`:
 
 ```powershell
 dotnet run --project .\MediaApi\MediaApi.csproj --no-launch-profile -- --urls http://localhost:5000
@@ -43,15 +79,45 @@ dotnet run --project .\MediaApi\MediaApi.csproj --no-launch-profile -- --urls ht
 
 API cũng phục vụ giao diện tại <http://localhost:5000/>. Khi khởi động lần đầu, API tạo SQLite database và các thư mục storage.
 
-### 3. Khởi động Media Worker
+### 4. Khởi động Media Worker
 
-Mở terminal PowerShell thứ ba tại `VideoProcessingSystem`:
+Mở terminal PowerShell thứ tư tại `VideoProcessingSystem`:
 
 ```powershell
 dotnet run --project .\MediaWorker\MediaWorker.csproj --no-launch-profile
 ```
 
-Giữ cả API và Worker đang chạy trong khi sử dụng ứng dụng.
+Giữ gRPC Server, API và Worker đang chạy trong khi sử dụng ứng dụng.
+
+## Kiểm thử gRPC
+
+MediaApi gọi `InspectVideo` khi nhận `POST /videos/{videoId}/jobs`. Vì vậy, tạo job thành công khi RabbitMQ hoạt động xác nhận đường đi Client → gRPC Server đã chạy. Dùng một video thử nghiệm còn tồn tại trong storage:
+
+```powershell
+$body = @{ taskType = 'SimulatedTranscode' } | ConvertTo-Json
+$job = Invoke-RestMethod `
+    -Uri "http://localhost:5000/videos/$($video.id)/jobs" `
+    -Method Post `
+    -ContentType 'application/json' `
+    -Body $body
+$job
+```
+
+RPC kiểm tra file tồn tại, có thể mở để đọc, có phần mở rộng hỗ trợ và kích thước hợp lệ. Đây là kiểm tra trạng thái/metadata của file, không phải xác thực codec hay nội dung video thực.
+
+Để thử lỗi khi gRPC Server không chạy, dừng server rồi gửi yêu cầu tạo job cho một video còn trong database. API trả `503 VIDEO_PREFLIGHT_UNAVAILABLE`; yêu cầu không tạo job và không publish RabbitMQ. Khi server chạy nhưng file nguồn đã bị xóa, RPC trả kết quả kiểm tra không hợp lệ và API trả `400 VIDEO_PREFLIGHT_FAILED`. Chỉ xóa file trong một môi trường dữ liệu thử nghiệm.
+
+Deadline mặc định là 5 giây (`GrpcService:DeadlineSeconds` trong MediaApi). Nếu hết hạn, API trả `504 VIDEO_PREFLIGHT_TIMEOUT`. Nếu HTTP request bị hủy, MediaApi truyền cancellation token vào RPC để dừng cuộc gọi.
+
+Chạy kiểm thử client gRPC:
+
+```powershell
+dotnet test .\VideoProcessingSystem.sln
+```
+
+Các kiểm thử tự động (xUnit 2.9.3, `Microsoft.NET.Test.Sdk` 18.13.0) xác nhận deadline và cancellation token được truyền vào RPC, đồng thời kiểm tra cách client giữ lại `UNAVAILABLE`/`DEADLINE_EXCEEDED` và chuyển `CANCELLED` do request bị hủy thành cancellation .NET.
+
+Trong lần xác minh hiện tại, `dotnet build .\VideoProcessingSystem.sln` thành công và bộ kiểm thử trên có 4 kiểm thử đạt. Smoke test Kestrel thật xác nhận REST/GraphQL còn hoạt động, RPC preflight trả kết quả hợp lệ/không hợp lệ đúng, và API trả `503 VIDEO_PREFLIGHT_UNAVAILABLE` khi gRPC Server dừng. RabbitMQ/Worker end-to-end chưa thể xác minh trong môi trường này vì Docker daemon không chạy.
 
 ## Thử bằng giao diện
 

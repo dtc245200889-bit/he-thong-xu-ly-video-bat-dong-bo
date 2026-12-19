@@ -9,6 +9,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.FileProviders;
+using Grpc.Net.Client;
+using VideoProcessing.Grpc;
 using Path = System.IO.Path;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -41,6 +43,12 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(connectionString));
 builder.Services.AddScoped<VideoService>();
 builder.Services.AddScoped<JobService>();
+builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(
+    builder.Configuration["GrpcService:Address"] ?? "http://localhost:5001"));
+builder.Services.AddSingleton<VideoPreflightService.VideoPreflightServiceClient>(
+    serviceProvider => new VideoPreflightService.VideoPreflightServiceClient(
+        serviceProvider.GetRequiredService<GrpcChannel>()));
+builder.Services.AddSingleton<VideoPreflightClient>();
 builder.Services.AddSingleton<RabbitMqPublisher>();
 builder.Services.AddSingleton<JobStatusNotifier>();
 builder.Services.AddSignalR();

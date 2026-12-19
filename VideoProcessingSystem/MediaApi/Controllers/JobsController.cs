@@ -2,6 +2,7 @@ using MediaApi.Messaging;
 using MediaApi.Models;
 using MediaApi.Services;
 using Microsoft.AspNetCore.Mvc;
+using GrpcStatusCode = Grpc.Core.StatusCode;
 
 namespace MediaApi.Controllers;
 
@@ -15,7 +16,9 @@ public sealed class JobsController(
     [ProducesResponseType(typeof(JobDto), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiError), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiError), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status502BadGateway)]
     [ProducesResponseType(typeof(ApiError), StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status504GatewayTimeout)]
     public async Task<ActionResult<JobDto>> Create(
         Guid videoId,
         CreateJobRequest request,
@@ -28,9 +31,41 @@ public sealed class JobsController(
                 $"TaskType phải là '{JobService.SimulatedTranscodeTask}'."));
         }
 
-        var job = await jobService.CreateAsync(
-            videoId,
-            cancellationToken);
+        Job? job;
+        try
+        {
+            job = await jobService.CreateAsync(videoId, cancellationToken);
+        }
+        catch (VideoPreflightRejectedException exception)
+        {
+            return BadRequest(new ApiError("VIDEO_PREFLIGHT_FAILED", exception.Message));
+        }
+        catch (VideoPreflightRpcException exception)
+            when (exception.StatusCode == GrpcStatusCode.Unavailable)
+        {
+            return StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new ApiError(
+                    "VIDEO_PREFLIGHT_UNAVAILABLE",
+                    "Dịch vụ kiểm tra video hiện không khả dụng."));
+        }
+        catch (VideoPreflightRpcException exception)
+            when (exception.StatusCode == GrpcStatusCode.DeadlineExceeded)
+        {
+            return StatusCode(
+                StatusCodes.Status504GatewayTimeout,
+                new ApiError(
+                    "VIDEO_PREFLIGHT_TIMEOUT",
+                    "Dịch vụ kiểm tra video phản hồi quá thời hạn."));
+        }
+        catch (VideoPreflightRpcException)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                new ApiError(
+                    "VIDEO_PREFLIGHT_FAILED",
+                    "Không thể hoàn tất bước kiểm tra video nội bộ."));
+        }
 
         if (job is null)
         {
