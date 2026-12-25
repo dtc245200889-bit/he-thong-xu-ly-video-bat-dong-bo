@@ -8,6 +8,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Video> Videos => Set<Video>();
     public DbSet<Job> Jobs => Set<Job>();
     public DbSet<JobResult> JobResults => Set<JobResult>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -29,5 +30,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         modelBuilder.Entity<JobResult>()
             .HasIndex(result => result.JobId)
             .IsUnique();
+
+        modelBuilder.Entity<OutboxMessage>()
+            .HasIndex(message => new
+            {
+                message.SentAtUtc,
+                message.NextAttemptAtUtc,
+                message.LeaseUntilUtc
+            });
     }
 }

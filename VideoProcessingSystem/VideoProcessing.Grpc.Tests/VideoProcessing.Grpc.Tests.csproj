@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MediaApi\MediaApi.csproj" />
+    <ProjectReference Include="..\MediaWorker\MediaWorker.csproj" />
   </ItemGroup>
 
 </Project>

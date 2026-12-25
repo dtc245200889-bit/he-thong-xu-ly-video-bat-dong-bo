@@ -1,5 +1,7 @@
+using System.Text.Json;
 using MediaApi.Data;
 using MediaApi.Models;
+using Messaging.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Path = System.IO.Path;
 
@@ -8,7 +10,8 @@ namespace MediaApi.Services;
 public sealed class JobService(
     AppDbContext database,
     JobStatusNotifier statusNotifier,
-    VideoPreflightClient videoPreflightClient)
+    VideoPreflightClient videoPreflightClient,
+    ILogger<JobService> logger)
 {
     public const string SimulatedTranscodeTask = "SimulatedTranscode";
 
@@ -48,15 +51,36 @@ public sealed class JobService(
             Progress = 0
         };
 
-        database.Jobs.Add(job);
-        await database.SaveChangesAsync(cancellationToken);
-        await statusNotifier.NotifyAsync(new JobStatusNotification(
-            job.Id,
-            job.VideoId,
-            job.Status,
-            job.Progress,
-            "Job đã được tạo và đang chờ xử lý.",
-            DateTime.UtcNow));
+        var message = new VideoJobMessage(job.Id, videoId, job.TaskType);
+        var outboxMessage = new OutboxMessage
+        {
+            Type = typeof(VideoJobMessage).FullName!,
+            Payload = JsonSerializer.Serialize(message)
+        };
+
+        await using (var transaction = await database.Database.BeginTransactionAsync(cancellationToken))
+        {
+            database.Jobs.Add(job);
+            database.OutboxMessages.Add(outboxMessage);
+            await database.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        try
+        {
+            await statusNotifier.NotifyAsync(new JobStatusNotification(
+                job.Id,
+                job.VideoId,
+                job.Status,
+                job.Progress,
+                "Job đã được tạo và đang chờ xử lý.",
+                DateTime.UtcNow));
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not publish initial status for job {JobId}", job.Id);
+        }
+
         return job;
     }
 

@@ -50,6 +50,7 @@ builder.Services.AddSingleton<VideoPreflightService.VideoPreflightServiceClient>
         serviceProvider.GetRequiredService<GrpcChannel>()));
 builder.Services.AddSingleton<VideoPreflightClient>();
 builder.Services.AddSingleton<RabbitMqPublisher>();
+builder.Services.AddHostedService<OutboxDispatcher>();
 builder.Services.AddSingleton<JobStatusNotifier>();
 builder.Services.AddSignalR();
 builder.Services
@@ -84,7 +85,7 @@ var frontendFileProvider = new PhysicalFileProvider(frontendRoot);
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await database.Database.EnsureCreatedAsync();
+    await DatabaseSchemaInitializer.InitializeAsync(database);
 }
 
 app.UseDefaultFiles(new DefaultFilesOptions

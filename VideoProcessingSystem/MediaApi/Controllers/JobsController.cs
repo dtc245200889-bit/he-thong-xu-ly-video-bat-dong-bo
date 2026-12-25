@@ -1,4 +1,3 @@
-using MediaApi.Messaging;
 using MediaApi.Models;
 using MediaApi.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -8,9 +7,7 @@ namespace MediaApi.Controllers;
 
 [ApiController]
 public sealed class JobsController(
-    JobService jobService,
-    RabbitMqPublisher publisher,
-    ILogger<JobsController> logger) : ControllerBase
+    JobService jobService) : ControllerBase
 {
     [HttpPost("videos/{videoId:guid}/jobs")]
     [ProducesResponseType(typeof(JobDto), StatusCodes.Status202Accepted)]
@@ -70,23 +67,6 @@ public sealed class JobsController(
         if (job is null)
         {
             return NotFound(new ApiError("VIDEO_NOT_FOUND", $"Video {videoId} không tồn tại."));
-        }
-
-        try
-        {
-            publisher.Publish(new VideoJobMessage(job.Id, videoId, job.TaskType));
-        }
-        catch (RabbitMqPublishException ex)
-        {
-            logger.LogError(ex, "Failed to publish job {JobId}", job.Id);
-            await jobService.MarkFailedAsync(
-                job.Id,
-                "Không thể gửi job vào RabbitMQ.",
-                cancellationToken);
-
-            return StatusCode(
-                StatusCodes.Status503ServiceUnavailable,
-                new ApiError("RABBITMQ_UNAVAILABLE", "RabbitMQ hiện không khả dụng."));
         }
 
         return AcceptedAtAction(nameof(GetById), new { id = job.Id }, JobDto.From(job));
